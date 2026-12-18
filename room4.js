@@ -47,7 +47,7 @@ function list(rooms) {
       const n = COL.filter(x => r.seats[x] || r.bots.has(x)).length;
       if (n < 4) out.push({ room: code, kind: 4, host: r.seats[r.hostSeat].name, n, tc: r.tc });
     } else if (r.pub && r.h && !r.g) {
-      out.push({ room: code, kind: 2, host: r.hname || 'Player', n: 1, tc: r.tc || 0 });
+      out.push({ room: code, kind: 2, host: r.hname || 'Player', n: 1, tc: r.tc || 0, cust: r.cust ? 1 : 0 });
     }
   }
   return out.slice(0, 30);

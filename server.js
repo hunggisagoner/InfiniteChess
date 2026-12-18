@@ -10,7 +10,7 @@ const PORT = +process.env.PORT || 3000;
 const ROOT = fs.existsSync(path.join(__dirname, 'public')) ? path.join(__dirname, 'public') : __dirname;
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
 const ACCOUNTS_FILE = process.env.ACCOUNTS_FILE || path.join(__dirname, 'accounts.json');
-const RELAY = new Set(['start', 'move', 'resign']);   // messages forwarded straight to the opponent
+const RELAY = new Set(['start', 'move', 'resign', 'draw', 'drawyes', 'drawno', 'rm', 'tb', 'tbyes', 'tbno']);   // messages forwarded straight to the opponent
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -133,7 +133,7 @@ async function handle(c, m) {
   if (m.t === 'create') {
     let code;
     do { code = String(Math.floor(1000 + Math.random() * 9000)); } while (rooms.has(code));
-    rooms.set(code, { h: c, g: null, pub: m.vis !== 'private', hname: c.name, tc: +m.tc || 0 });
+    rooms.set(code, { h: c, g: null, pub: m.vis !== 'private', hname: c.name, tc: +m.tc || 0, cust: m.cust ? 1 : 0 });
     c.room = code;
     return send(c, { t: 'created', room: code, v: c.verified ? 1 : 0 });
   }

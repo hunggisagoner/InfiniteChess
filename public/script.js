@@ -1,7 +1,7 @@
 const $ = (s) => document.querySelector(s), cv = $("#cv"), g = cv.getContext("2d");
 const R = "resources/", PN = { k: "king", q: "queen", r: "rook", b: "bishop", n: "knight", p: "pawn" };
 /* ======================= CONFIG & SOUND ======================= */
-const CFG = { th: 0, snd: true, vol: 0.8, coords: true, anim: true };
+const CFG = { th: 0, snd: true, vol: 0.8, coords: true, anim: true, pre: true, ps: 0 };
 try {
   Object.assign(CFG, JSON.parse(localStorage.getItem("icfg") || "{}"));
 } catch (e) {
@@ -16,9 +16,14 @@ const IM = {};
 for (const c of "wb") for (const t of "kqrbnp") {
   const im = new Image();
   im.onload = () => req();
-  im.src = `${R}pieces/${c === "w" ? "white" : "black"}_${PN[t]}.png`;
   IM[c + t] = im;
 }
+const PSETS = [["Classic", null], ["Yellow & Blue", ["yellow", "blue"]], ["Red & Green", ["red", "green"]]];
+function loadPieces() {
+  const ps = PSETS[CFG.ps || 0] || PSETS[0];
+  for (const c of "wb") for (const t of "kqrbnp") IM[c + t].src = ps[1] ? `${R}pieces/4playerschess/${ps[1][c === "w" ? 0 : 1]}/${PN[t]}.svg` : `${R}pieces/${c === "w" ? "white" : "black"}_${PN[t]}.png`;
+}
+loadPieces();
 const SN = ["capture", "castle", "illegal", "move-check", "move-opponent", "move-self", "tensecondsremain", "game-start", "game-end"];
 let AC = null, ai = 0;
 const AB = {}, AE = {};
@@ -207,6 +212,24 @@ const fl = (x) => x >= 0 && x < 8 ? "abcdefgh"[x] : `(${x + 1})`, sq = (x, y) =>
 };
 const TH = [["#ebecd0", "#739552", "Green"], ["#f0d9b5", "#b58863", "Wood"], ["#dfe5e8", "#7f97a6", "Slate"], ["#f3e3e0", "#c98a8a", "Rose"], ["#e9e4f1", "#8672a8", "Purple"], ["#b8c0c8", "#46525e", "Night"]], NA = () => RM0 || !CFG.anim, LVN = [["Easy", "Elo 1350"], ["Medium", "Elo 1900"], ["Hard", "Elo 2500"], ["Max", "Strongest"]], TCS = [[0, "No limit"], [60, "1 min"], [180, "3 min"], [300, "5 min"], [600, "10 min"], ["c", "Custom"]], VRS = [["std", "Standard", "Classic rules"], ["koth", "King of the Hill", "King to the center"], ["chk3", "Three-check", "Give 3 checks"], ["tq", "Triple Queens", "Bishops become queens"], ["960", "Chess960", "Shuffled back rank"], ["atomic", "Atomic", "Captures explode"], ["anti", "Antichess", "Lose all your pieces"], ["rk", "Racing Kings", "Race to the 8th rank"], ["4p", "4 Player Chess", "Cross board, 4 colors"]], VN = Object.fromEntries(VRS.map((v) => [v[0], v[1]]));
 let P, H = [], mode = "2p", me = "w", lv = 1, over = null, sel = null, flip = false, thinking = false, last = null, chk = [], gid = 0, W, H_, ind = [], engUsed = "", sfNote = false;
+/* premove, board marks, move review, repetition, rematch / draw state, position editor flag */
+let replaying = false, hint = null, tbAt = -1, pres = [], marks = [], rc = null, rv = null, T0 = "w", H0 = "", curPos = null, lastOpts = null, rmMine = false, rmTheirs = false, drawAt = -1, EDm = false;
+const lt = () => (H.length & 1) ? opp(T0) : T0;               // whose clock is really running (also while reviewing)
+const CUSTOM_VR = ["std", "koth", "chk3", "atomic", "anti"];
+function repKey(P2) {
+  const a = [];
+  for (const q of P2.m.values()) a.push(q.c + q.t + q.x + "," + q.y + (q.t === "k" || q.t === "r" ? (q.moved ? "m" : "") : ""));
+  a.sort();
+  return a.join("|") + P2.turn + (P2.ep ? P2.ep.x + "," + P2.ep.y : "");
+}
+function viewFit() {                                           // centre + zoom on every piece (custom positions can be anywhere)
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+  for (const q of P.m.values()) { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
+  if (x0 > x1) return;
+  Vw.cx = (x0 + x1 + 1) / 2;
+  Vw.cy = (y0 + y1 + 1) / 2;
+  Vw.s = Math.max(14, Math.min(Vw.s, (W - 16) / (x1 - x0 + 1), (H_ - 150) / (y1 - y0 + 1)));
+}
 let layN = 0, booms = [], selT = 0, chkT = 0, caps = [], rips = [], bad = [], shake = null, clk = null, warned = { w: 0, b: 0 };
 const Vw = { cx: 4, cy: 4, s: 60 };
 function san(mv) {
@@ -233,17 +256,36 @@ function newGame(o) {
   lv = +o.lv || 0;
   engUsed = "";
   VR = VN[o.vr] ? o.vr : "std";
+  if (o.pos && !CUSTOM_VR.includes(VR)) VR = "std";
   booms = [];
   layN = VR === "960" ? Number.isInteger(o.lay) && o.lay >= 0 && o.lay < 960 ? o.lay : Math.random() * 960 | 0 : 0;
   P = setup(VR, b960(layN));
+  curPos = null;
+  if (o.pos) {
+    const lp = loadPos(o.pos, VR);
+    if (lp.P) {
+      P = lp.P;
+      curPos = lp.code;
+    } else toast("Couldn't load that position: " + lp.err);
+  }
+  T0 = P.turn;
+  H0 = repKey(P);
+  lastOpts = o;
+  pres = [];
+  hint = null;
+  marks = [];
+  rv = null;
+  rmMine = rmTheirs = false;
+  drawAt = -1;
   me = o.color === "r" ? Math.random() < 0.5 ? "w" : "b" : o.color;
   flip = mode !== "2p" && me === "b";
   Vw.cx = 4;
   Vw.cy = 4;
   const tcs = Math.max(0, Math.min(10800, +o.tc || 0));
-  clk = tcs ? { w: tcs * 1e3, b: tcs * 1e3, last: performance.now() } : null;
+  clk = tcs ? { w: tcs * 1e3, b: tcs * 1e3, last: performance.now(), inc: Math.max(0, Math.min(60, +o.inc || 0)) } : null;
   warned = { w: 0, b: 0 };
   fit();
+  if (curPos) viewFit();
   refresh();
   if (VR === "960") toast("Chess960: castle by dragging your king onto your rook");
   if (VR === "anti") toast("Antichess: captures are mandatory");
@@ -253,10 +295,12 @@ function newGame(o) {
   }
 }
 function doMove(mv, anim, remote) {
+  if (rv !== null) rvGo(H.length);
   tickClock();
   const now = performance.now(), d = anim && !NA() ? 240 : 0;
   let s = san(mv);
   const mover = P.turn;
+  if (clk && clk.inc && clk[mover] > 0 && !over) clk[mover] += clk.inc * 1e3;   // Fischer increment
   if (mode === "lan" && !remote && WS) WS.send(JSON.stringify({ t: "move", fx: mv.fx, fy: mv.fy, tx: mv.tx, ty: mv.ty }));
   if (mv.cap) caps.push({ c: mv.cap.c, t: mv.cap.t, x: mv.cap.x, y: mv.cap.y, t0: now + d * 0.6 });
   const u = make(P, mv);
@@ -273,13 +317,87 @@ function doMove(mv, anim, remote) {
     s += has ? "+" : "#";
     chkT = now + d;
   }
-  H.push({ u, s });
+  H.push({ u, s, k: repKey(P) });
   last = mv;
   sel = null;
   const opp_ = (mode === "bot" || mode === "lan") && mover !== me;
-  setTimeout(() => play(ck ? "move-check" : mv.rk ? "castle" : mv.cap ? "capture" : opp_ ? "move-opponent" : "move-self"), d * 0.7);
+  if (!replaying) setTimeout(() => play(ck ? "move-check" : mv.rk ? "castle" : mv.cap ? "capture" : opp_ ? "move-opponent" : "move-self"), d * 0.7);
   over = endChk(mover, mv, ck, has);
+  marks = [];
+  hint = null;
   refresh(!!over);
+  if (!replaying) saveGame();
+  if (pres.length && !over && mover !== me && (mode === "bot" || mode === "lan")) {
+    const id = gid;
+    setTimeout(() => firePre(id), 50);                              // the premove goes in right after the opponent's move
+  }
+}
+function firePre(id) {
+  if (id !== gid || over || rv !== null || P.turn !== me) return req();
+  const q = pres.shift();
+  if (!q) return;
+  const p = P.get(q.fx, q.fy), m = p && p.c === me && pm(P, p, q.tx, q.ty);
+  if (m && legal(P, m)) doMove(m, false);
+  else {
+    pres = [];
+    play("illegal");
+    req();
+  }
+}
+/* premove queue: moves are checked against the board as it will look after the earlier queued moves */
+function hypRun(fn) {
+  const us = [];
+  for (const q of pres) {
+    const p = P.get(q.fx, q.fy), m = p && pm(P, p, q.tx, q.ty);
+    if (!m) break;
+    us.push(make(P, m));
+  }
+  try {
+    return fn();
+  } finally {
+    while (us.length) unmake(P, us.pop());
+  }
+}
+const pieceAt = (x, y) => !pres.length || over || P.turn === me ? P.get(x, y) : hypRun(() => {
+  const p = P.get(x, y);
+  if (p) {
+    p.hx = p.x;
+    p.hy = p.y;
+  }
+  return p;
+});
+const ox = (p) => pres.length && p.hx !== void 0 ? p.hx : p.x, oy = (p) => pres.length && p.hy !== void 0 ? p.hy : p.y;
+/* ---- autosave: bot and same-device games survive a reload ---- */
+function saveGame() {
+  try {
+    if (!lastOpts || mode !== "bot" && mode !== "2p") return;
+    if (over) return localStorage.removeItem("icsave");
+    localStorage.setItem("icsave", JSON.stringify({ o: { mode, color: me, lv, tc: lastOpts.tc || 0, inc: lastOpts.inc || 0, vr: VR, pos: curPos ? lastOpts.pos : null, lay: layN }, mv: H.map((h) => [h.u.mv.fx, h.u.mv.fy, h.u.mv.tx, h.u.mv.ty]), clk: clk ? { w: clk.w, b: clk.b } : null }));
+  } catch (e) {}
+}
+function resumeSaved() {
+  let d = null;
+  try {
+    d = JSON.parse(localStorage.getItem("icsave"));
+  } catch (e) {}
+  if (!d || !d.o) return toast("No saved game found");
+  replaying = true;
+  try {
+    startGame({ ...d.o });
+    for (const [a, b, c, e] of d.mv) {
+      const p = P.get(a, b), m = p && pm(P, p, c, e);
+      if (!m || !legal(P, m)) break;
+      doMove(m, false);
+    }
+  } finally {
+    replaying = false;
+  }
+  if (clk && d.clk) {
+    clk.w = d.clk.w;
+    clk.b = d.clk.b;
+    clk.last = performance.now();
+  }
+  refresh();
 }
 function endChk(mover, mv, ck, has) {
   const sd = P.turn, o = [...P.m.values()].filter((p) => p.t !== "k");
@@ -293,11 +411,19 @@ function endChk(mover, mv, ck, has) {
     if (mover === "w" && wr && !gen(P, "b", 2, false, P.k.b).some((m) => m.ty === 7)) return { w: "w", r: "Race won!" };
   }
   if (!has) return ck ? { w: mover, r: "Checkmate!" } : { w: null, r: "Stalemate — draw" };
+  {
+    const k = H.length ? H[H.length - 1].k : null;
+    if (k) {
+      let n = H0 === k ? 1 : 0;
+      for (const h of H) if (h.k === k) n++;
+      if (n >= 3) return { w: null, r: "Draw (threefold repetition)" };
+    }
+  }
   if (P.hm >= 100) return { w: null, r: "Draw (50-move rule)" };
   if (VR === "koth" || VR === "atomic" || VR === "anti" || VR === "rk" ? 0 : VR === "chk3" ? !o.length : !o.length || o.length === 1 && "nb".includes(o[0].t)) return { w: null, r: "Draw (insufficient material)" };
   return null;
 }
-const nm = (c) => c === "w" ? "White" : "Black", chks = (c) => H.filter((h, i) => i % 2 === (c === "w" ? 0 : 1) && /[+#]$/.test(h.s)).length;
+const nm = (c) => c === "w" ? "White" : "Black", chks = (c) => H.filter((h, i) => i % 2 === (c === T0 ? 0 : 1) && /[+#]$/.test(h.s)).length;
 function stt() {
   const st = $("#st");
   if (!P) return;
@@ -305,23 +431,91 @@ function stt() {
   st.classList.toggle("th", thinking);
   $("#stt").textContent = over ? over.r + (over.w ? " — " + nm(over.w) + " wins" : "") : thinking ? "Engine is thinking…" : (mode === "lan" ? P.turn === me ? "Your move" : "Opponent's move" : nm(P.turn) + " to move") + (chk.length ? " — CHECK!" : "");
   if (VR !== "std" && !over) $("#stt").textContent += " · " + (VR === "chk3" ? `Checks ${chks("w")}/3 – ${chks("b")}/3` : VR === "960" ? `Chess960 #${layN}` : VN[VR]);
+  if ((VR === "std" || VR === "tq" || VR === "koth" || VR === "chk3") && !over) {
+    let d = 0;
+    for (const q of P.m.values()) d += (q.c === "w" ? 1 : -1) * (V0[q.t] || 0);
+    d = Math.round(d / 100);
+    if (d) $("#stt").textContent += ` · ${d > 0 ? "White" : "Black"} +${Math.abs(d)}`;
+  }
+  if (curPos && !over && rv === null) $("#stt").textContent += " · Custom";
+  if (rv !== null) $("#stt").textContent = `Reviewing · move ${rv} of ${H.length}`;
   $(".tn").style.background = over ? "transparent" : P.turn === "w" ? "#fff" : "#222";
   const e = $("#eng");
   e.textContent = mode !== "bot" ? "" : engUsed === "sf" ? "Stockfish 19" : engUsed === "int" || VR !== "std" && VR !== "tq" ? "Built-in engine" : sfReady ? "Stockfish 19" : sfFail ? "Built-in engine" : "Loading Stockfish…";
   e.style.display = mode === "bot" ? "" : "none";
   drawClock();
 }
-function refresh(matePlayed) {
+function calcChk() {
   chk = [];
   if (inCheck(P, P.turn)) {
     const k = P.k[P.turn];
     chk = [...P.m.values()].filter((q) => q.c !== P.turn && atk(P, q, k.x, k.y));
   }
-  const mv = $("#mvl");
+}
+function buildList() {
+  const mv = $("#mvl"), off = T0 === "b" ? 1 : 0, cell = (i) => i >= 0 && i < H.length ? `<span data-i=${i}>${H[i].s}</span>` : "<span></span>";
   mv.innerHTML = H.length ? "" : "<div class=e>No moves yet.</div>";
-  for (let i = 0; i < H.length; i += 2) mv.insertAdjacentHTML("beforeend", `<div class=r><b>${i / 2 + 1}.</b><span>${H[i].s}</span><span>${H[i + 1] ? H[i + 1].s : ""}</span></div>`);
+  for (let r = 0; r * 2 < H.length + off; r++) mv.insertAdjacentHTML("beforeend", `<div class=r><b>${r + 1}.</b>${cell(r * 2 - off)}${cell(r * 2 + 1 - off)}</div>`);
   if (mv.lastElementChild && mv.lastElementChild.className === "r") mv.lastElementChild.className = "r n";
+  markList();
   mv.scrollTop = 1e9;
+}
+function markList() {
+  const cur = (rv === null ? H.length : rv) - 1;
+  document.querySelectorAll("#mvl span.on").forEach((e) => e.classList.remove("on"));
+  const e = cur >= 0 && $(`#mvl span[data-i="${cur}"]`);
+  if (e) {
+    e.classList.add("on");
+    if (rv !== null) e.scrollIntoView({ block: "nearest" });
+  }
+}
+function updActs() {
+  const sh = (k, v) => {
+    const b = $(`.di[data-k=${k}]`);
+    if (b) b.hidden = !v;
+  };
+  const ok = !F4mode && !!P;
+  sh("prev", ok);
+  sh("next", ok);
+  sh("draw", ok && !over && (mode === "2p" || mode === "bot" || mode === "lan") && H.length > 0);
+  sh("rm", ok && over && mode === "lan");
+  sh("hint", ok && !over && !thinking && (mode === "bot" || mode === "2p") && rv === null);
+  sh("tb", ok && !over && mode === "lan" && H.length > 0);
+  sh("edit", ok && (CUSTOM_VR.includes(VR) || VR === "tq"));
+}
+/* ---- move review: step through the game with the list, the arrows or ← → ---- */
+function rvGo(n) {
+  if (F4mode) return;
+  const cur = rv === null ? H.length : rv;
+  n = Math.max(0, Math.min(H.length, n));
+  if (n === cur) return;
+  if (thinking && n < H.length) return;
+  let i = cur;
+  for (const p of P.m.values()) p.an = null;
+  while (i > n) unmake(P, H[--i].u);
+  while (i < n) {
+    H[i].u = make(P, H[i].u.mv);
+    i++;
+  }
+  rv = n === H.length ? null : n;
+  caps = [];
+  booms = [];
+  sel = null;
+  mc = null;
+  drag = null;
+  pres = [];
+  last = n ? H[n - 1].u.mv : null;
+  calcChk();
+  markList();
+  stt();
+  req();
+}
+function refresh(matePlayed) {
+  if (rv !== null) rvGo(H.length);
+  calcChk();
+  buildList();
+  updActs();
+  if (over) pres = [];
   stt();
   req();
   const id = gid;
@@ -331,10 +525,10 @@ function refresh(matePlayed) {
       const gi = gid;
       setTimeout(() => gi === gid && play("game-end"), matePlayed ? 650 : 0);
     }
-    setTimeout(() => id === gid && dlg(`<h2>${over.r}</h2><p>${over.w ? (mode === "2p" ? nm(over.w) : over.w === me ? "You" : mode === "lan" ? "Your opponent" : "The engine") + (mode === "2p" || over.w !== me ? " wins" : " win") + " this game." : "The game ended in a draw."}</p><div class=sg><button class=pb data-a=new>New game</button><button data-a=x>View board</button></div>`), 900);
+    setTimeout(() => id === gid && dlg(`<h2>${over.r}</h2><p>${over.w ? (mode === "2p" ? nm(over.w) : over.w === me ? "You" : mode === "lan" ? "Your opponent" : "The engine") + (mode === "2p" || over.w !== me ? " wins" : " win") + " this game." : "The game ended in a draw."}</p><div class=sg>${mode === "lan" ? "<button class=pb data-a=rm2>Rematch</button>" : "<button class=pb data-a=again>Play again</button>"}<button data-a=new>Main menu</button><button data-a=x>View board</button></div>`), 900);
     return;
   }
-  if (mode === "bot" && P.turn !== me && !thinking) botTurn(id);
+  if (mode === "bot" && P.turn !== me && !thinking && !replaying) botTurn(id);
 }
 async function botTurn(id) {
   thinking = true;
@@ -363,18 +557,35 @@ function nope(p, x, y, msg) {
   }
   req();
 }
+function setPre(p, x, y) {
+  if (!canPre(p)) return;
+  const fx = ox(p), fy = oy(p);
+  if (x === fx && y === fy) return;
+  const ok = hypRun(() => {
+    const m = pm(P, p, x, y);
+    return !!m && legal(P, m);
+  });
+  if (!ok) return nope(p, x, y);
+  pres.push({ fx, fy, tx: x, ty: y, c: p.c, t: p.t });
+  sel = null;
+  req();
+}
 function tryMove(p, x, y, byDrag) {
-  if (x === p.x && y === p.y) return;
+  if (x === ox(p) && y === oy(p)) return;
+  if (p.c !== P.turn) return setPre(p, x, y);
   const m = pm(P, p, x, y);
   if (!m) return nope(p, x, y);
   if (!legal(P, m)) return nope(p, x, y, VR === "anti" ? "You must capture when you can" : VR === "rk" ? "Racing Kings: no check — given or received" : VR === "atomic" ? "Illegal: your king would be in check or exploded" : "That move would leave your king in check");
   doMove(m, !byDrag);
 }
-const canPlay = (p) => !over && !thinking && p.c === P.turn && (mode === "2p" || p.c === me);
+const canPlay = (p) => !over && rv === null && !thinking && p.c === P.turn && (mode === "2p" || p.c === me);
+const canPre = (p) => !over && rv === null && CFG.pre && (mode === "bot" || mode === "lan") && p.c === me && P.turn !== me;
 function undo() {
   if (F4mode) return toast("Undo isn't available in 4-player games");
   if (!H.length || thinking || over && mode === "lan") return;
   if (mode === "lan" || clk) return toast("Undo isn't available in online games or with a clock");
+  if (rv !== null) rvGo(H.length);
+  pres = [];
   const n = mode === "bot" && P.turn === me && H.length >= 2 ? 2 : 1;
   sfAbort();
   for (let i = 0; i < n; i++) unmake(P, H.pop().u);
@@ -393,10 +604,88 @@ function resign() {
     return;
   }
   if (over) return;
+  if (rv !== null) rvGo(H.length);
   const c = mode === "2p" ? P.turn : me;
   if (mode === "lan" && WS) WS.send(JSON.stringify({ t: "resign" }));
   over = { w: opp(c), r: "Resignation" };
   refresh();
+}
+/* ---- hint, takeback, copy ---- */
+function copyTxt(t, msg) {
+  try {
+    navigator.clipboard.writeText(t).then(() => toast(msg), () => toast(t.slice(0, 80)));
+  } catch (e) {
+    toast(t.slice(0, 80));
+  }
+}
+async function showHint() {
+  if (over || thinking || rv !== null || !(mode === "bot" || mode === "2p")) return;
+  const id = gid, m = await intThink(P, P.turn, 1);
+  if (id !== gid || !m) return;
+  hint = { fx: m.fx, fy: m.fy, tx: m.tx, ty: m.ty, n: H.length };
+  req();
+}
+function undoN(n) {
+  if (H.length < n) return;
+  for (let i = 0; i < n; i++) unmake(P, H.pop().u);
+  for (const p of P.m.values()) p.an = null;
+  caps = [];
+  booms = [];
+  last = H.length ? H[H.length - 1].u.mv : null;
+  over = null;
+  sel = null;
+  pres = [];
+  gid++;
+  refresh();
+}
+function tbApply(requester) {
+  const lastMover = H.length & 1 ? T0 : opp(T0);
+  if (rv !== null) rvGo(H.length);
+  undoN(lastMover === requester ? 1 : 2);
+}
+function takebackReq() {
+  if (mode !== "lan" || !WS || over || !H.length) return;
+  if (tbAt === H.length) return toast("You already asked for a takeback");
+  tbAt = H.length;
+  WS.send('{"t":"tb"}');
+  toast("Takeback requested");
+}
+/* ---- draw offers and rematches ---- */
+function agreeDraw() {
+  if (over) return;
+  if (rv !== null) rvGo(H.length);
+  over = { w: null, r: "Draw by agreement" };
+  refresh();
+}
+function drawOffer() {
+  if (over || F4mode || !H.length) return;
+  if (mode === "2p") return dlg("<h2>Agree to a draw?</h2><p>Both players have to agree.</p><div class=sg><button class=pb data-a=drawyes>Draw</button><button data-a=x>Cancel</button></div>");
+  if (mode === "bot") {
+    const side = opp(me), sc = (side === "w" ? 1 : -1) * ev(P);
+    if (H.length >= 20 && sc <= 40) return agreeDraw();
+    return toast(H.length < 20 ? "The engine won't draw this early" : "The engine thinks it's better and declines");
+  }
+  if (mode === "lan" && WS) {
+    if (drawAt === H.length) return toast("You already offered a draw");
+    drawAt = H.length;
+    WS.send('{"t":"draw"}');
+    toast("Draw offer sent");
+  }
+}
+function rematchReq() {
+  if (mode !== "lan" || !WS || !over) return;
+  rmMine = true;
+  WS.send('{"t":"rm"}');
+  toast(rmTheirs ? "Starting rematch…" : "Rematch requested — waiting for your opponent");
+  rmCheck();
+}
+function rmCheck() {                                              // the host starts the new game once both sides said yes
+  if (!rmMine || !rmTheirs || !lan.host || !WS) return;
+  rmMine = rmTheirs = false;
+  lan.color = opp(lan.color);
+  if (lan.vr === "960") lan.lay = Math.random() * 960 | 0;
+  WS.send(JSON.stringify({ t: "start", color: opp(lan.color), tc: lan.tc, vr: lan.vr, lay: lan.lay, pos: lan.pos, inc: lan.inc }));
+  startGame({ mode: "lan", color: lan.color, tc: lan.tc, vr: lan.vr, lay: lan.lay, pos: lan.pos, inc: lan.inc });
 }
 /* ======================= CLOCK ======================= */
 const fmt = (ms) => {
@@ -418,15 +707,16 @@ function tickClock() {
   if (!clk || !P) return;
   const n = performance.now(), d = n - clk.last;
   clk.last = n;
-  if (over || homeOn) return;
-  clk[P.turn] -= d;
-  const c = P.turn;
+  if (over || homeOn || EDm) return;
+  const c = lt();
+  clk[c] -= d;
   if (clk[c] <= 1e4 && clk[c] > 0 && !warned[c] && (mode !== "bot" || c === me)) {
     warned[c] = 1;
     play("tensecondsremain");
   }
   if (clk[c] <= 0) {
     clk[c] = 0;
+    if (rv !== null) rvGo(H.length);
     over = { w: opp(c), r: "Time out" };
     refresh();
   }
@@ -439,7 +729,7 @@ function drawClock() {
   for (const c of "wb") {
     const b = e.querySelector("." + c);
     b.querySelector("b").textContent = fmt(clk[c]);
-    b.classList.toggle("act", !over && P && P.turn === c);
+    b.classList.toggle("act", !over && P && lt() === c);
     b.classList.toggle("low", clk[c] < 1e4);
   }
 }
@@ -1073,7 +1363,7 @@ function f4Up(e) {
   req();
 }
 /* ======================= ONLINE ROOMS ======================= */
-let WS = null, hbT = 0, lan = { color: "w", tc: 0, vr: "std", lay: 0 };
+let WS = null, hbT = 0, lan = { color: "w", tc: 0, vr: "std", lay: 0, inc: 0, pos: null, host: false };
 let chatLog = [], chatUnread = 0, chatOpen = false, chatOK = false, R4 = { code: "", seat: null, host: false, seats: {}, tc: 0, vis: "public" };
 function chatBadge() {
   const b = $("#hb");
@@ -1202,10 +1492,25 @@ function lanMsg(m) {
     hs.code = m.room;
     renderHome("lanw");
   } else if (m.t === "peer") {
-    WS.send(JSON.stringify({ t: "start", color: opp(lan.color), tc: lan.tc, vr: lan.vr, lay: lan.lay }));
-    startGame({ mode: "lan", color: lan.color, tc: lan.tc, vr: lan.vr, lay: lan.lay });
-  } else if (m.t === "start") startGame({ mode: "lan", color: m.color === "b" ? "b" : "w", tc: +m.tc || 0, vr: m.vr, lay: m.lay });
+    WS.send(JSON.stringify({ t: "start", color: opp(lan.color), tc: lan.tc, vr: lan.vr, lay: lan.lay, pos: lan.pos, inc: lan.inc }));
+    startGame({ mode: "lan", color: lan.color, tc: lan.tc, vr: lan.vr, lay: lan.lay, pos: lan.pos, inc: lan.inc });
+  } else if (m.t === "start") {
+    lan = { ...lan, host: false, color: m.color === "b" ? "w" : "b", tc: +m.tc || 0, vr: m.vr, pos: typeof m.pos === "string" ? m.pos.slice(0, 12000) : null, inc: +m.inc || 0 };
+    startGame({ mode: "lan", color: m.color === "b" ? "b" : "w", tc: +m.tc || 0, vr: m.vr, lay: m.lay, pos: lan.pos, inc: +m.inc || 0 });
+  } else if (m.t === "rm" && mode === "lan") {
+    rmTheirs = true;
+    if (!rmMine && over) toast("Your opponent wants a rematch");
+    rmCheck();
+  } else if (m.t === "tb" && mode === "lan" && !over) {
+    dlg("<h2>Takeback request</h2><p>Your opponent wants to take back their last move.</p><div class=sg><button class=pb data-a=tbacc>Accept</button><button data-a=tbdec>Decline</button></div>");
+  } else if (m.t === "tbyes" && mode === "lan" && !over) tbApply(me);
+  else if (m.t === "tbno" && mode === "lan") toast("Takeback declined");
+  else if (m.t === "draw" && mode === "lan" && !over) {
+    dlg("<h2>Draw offer</h2><p>Your opponent offers a draw.</p><div class=sg><button class=pb data-a=drawacc>Accept</button><button data-a=drawdec>Decline</button></div>");
+  } else if (m.t === "drawyes" && mode === "lan" && !over) agreeDraw();
+  else if (m.t === "drawno" && mode === "lan" && !over) toast("Your opponent declined the draw");
   else if (m.t === "joined") {
+    lan = { ...lan, host: false };
     chatOK = !!m.v;
     chatVis();
     renderHome("lanwj");
@@ -1395,7 +1700,7 @@ function identityHtml() {
 function authSignIn() {
   if (!AUTH.cid) return toast("Google sign-in is not set up on this server.");
   const rnd = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-  const ns = { nonce: rnd(), state: rnd(), ret: ["lanc", "lanj", "rooms"].includes(hs.step) ? hs.step : "lan" };
+  const ns = { nonce: rnd(), state: rnd(), ret: ["lanc", "lanj", "rooms", "edplay"].includes(hs.step) ? hs.step : "lan" };
   try {
     localStorage.setItem("icg_ns", JSON.stringify(ns));
   } catch (e) {
@@ -1588,11 +1893,20 @@ const GEAR = "M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 
 const ACT = [
   ["home", "Main menu", "M3 11l9-8 9 8v9a1 1 0 01-1 1h-5v-6h-6v6H4a1 1 0 01-1-1z", () => openHome("main")],
   ["undo", "Undo", "M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3", undo],
+  ["prev", "Previous move", "M15 18l-6-6 6-6", () => rvGo((rv === null ? H.length : rv) - 1), true],
+  ["next", "Next move", "M9 18l6-6-6-6", () => rvGo((rv === null ? H.length : rv) + 1), true],
   ["flip", "Flip board", "M7 4v14m0 0l-3-3m3 3l3-3M17 20V6m0 0l-3 3m3-3l3 3", () => {
     flip = !flip;
     req();
   }],
   ["ctr", "Center view", "M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v3M12 19v3M2 12h3M19 12h3", () => F4mode ? fly(6.5, 6.5) : fly(4, 4)],
+  ["hint", "Hint", "M9 18h6M10 21h4M12 3a6 6 0 00-4 10.5V15h8v-1.5A6 6 0 0012 3z", showHint],
+  ["tb", "Takeback", "M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3", takebackReq],
+  ["cpf", "Copy FEN", "M9 9h11v11H9zM5 15V5h10", () => copyTxt(codeOf(P, P.turn, crOf(P)), "Position code copied"), false],
+  ["cpm", "Copy moves", "M4 6h16M4 12h16M4 18h10", () => copyTxt(H.map((h, i) => { const k = i + (T0 === "b" ? 1 : 0); return (k % 2 ? "" : (k / 2 + 1) + ". ") + h.s; }).join(" "), "Moves copied")],
+  ["draw", "Offer draw", "M5 9h14M5 15h14", drawOffer],
+  ["rm", "Rematch", "M4 4v6h6M20 20v-6h-6M20 10a8 8 0 00-14-3M4 14a8 8 0 0014 3", rematchReq],
+  ["edit", "Edit position", "M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z", () => editHere()],
   ["snd", "Sound", "M11 5L6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 010 7", () => {
     CFG.snd = !CFG.snd;
     save();
@@ -1625,9 +1939,17 @@ $("#dg").onclick = (e) => {
   if (!a[4]) drawer(false);
 };
 /* ======================= UI: lobby ======================= */
-let homeOn = false, saveV = null, hs = { color: "w", lv: 1, tc: 0, code: "", vr: "std", cm: 5, cs: 0, vis: "public", rooms: null, s4b: { red: 0, blue: 1, yellow: 1, green: 1 }, s4h: { red: 0, blue: 0, yellow: 0, green: 0 } };
+let homeOn = false, saveV = null, hs = { color: "w", lv: 1, tc: 0, inc: 0, code: "", jcode: "", edcode: "", edvr: "std", fromEd: false, vr: "std", cm: 5, cs: 0, vis: "public", rooms: null, s4b: { red: 0, blue: 1, yellow: 1, green: 1 }, s4h: { red: 0, blue: 0, yellow: 0, green: 0 } };
 const hasGame = () => F4mode && F4 ? !F4.over : H.length > 0 && !over, pu = (c, t) => `${R}pieces/${c === "w" ? "white" : "black"}_${PN[t]}.png`, pc = (c, t) => `<img src="${pu(c, t)}" alt="">`;
-const back = (s) => `<button class=pill data-s="${s}">‹ Back</button>`, optRow = (key, arr) => `<div class="opts${key === "tc" ? " w" : key === "vr" ? " w v" : ""}">${arr.map(([v, l, x, i]) => `<button class="opt${String(hs[key]) === String(v) ? " on" : ""}" data-k="${key}" data-v="${v}">${i || ""}<span>${l}</span>${x ? `<small>${x}</small>` : ""}</button>`).join("")}</div>`, colors = () => optRow("color", [["w", "White", "", pc("w", "k")], ["b", "Black", "", pc("b", "k")], ["r", "Random", "", pc("w", "q")]]), times = () => `<div class=lb2>Time per side</div>${optRow("tc", TCS)}<div class="cust${hs.tc === "c" ? " on" : ""}" id=cust><input id=cm type=number inputmode=numeric min=0 max=180 value=${hs.cm} aria-label=Minutes><b>:</b><input id=cs type=number inputmode=numeric min=0 max=59 value=${String(hs.cs).padStart(2, "0")} aria-label=Seconds><small>min : sec</small></div>`, vrs = () => `<div class=lb2>Variant</div>${optRow("vr", VRS)}`, seats4 = () => {
+const INCS = [[0, "None"], [1, "+1s"], [2, "+2s"], [3, "+3s"], [5, "+5s"], [10, "+10s"]], incRow = () => `<div class=lb2>Increment per move</div>${optRow("inc", INCS)}`;
+const hasSave = () => {
+  try {
+    return !!localStorage.getItem("icsave");
+  } catch (e) {
+    return false;
+  }
+};
+const back = (s) => `<button class=pill data-s="${s}">‹ Back</button>`, optRow = (key, arr) => `<div class="opts${key === "tc" ? " w" : key === "vr" ? " w v" : ""}">${arr.map(([v, l, x, i]) => `<button class="opt${String(hs[key]) === String(v) ? " on" : ""}" data-k="${key}" data-v="${v}">${i || ""}<span>${l}</span>${x ? `<small>${x}</small>` : ""}</button>`).join("")}</div>`, colors = () => optRow("color", [["w", "White", "", pc("w", "k")], ["b", "Black", "", pc("b", "k")], ["r", "Random", "", pc("w", "q")]]), times = (force) => `<div class=lb2>Time per side</div>${optRow("tc", TCS)}<div class="cust${hs.tc === "c" ? " on" : ""}" id=cust><input id=cm type=number inputmode=numeric min=0 max=180 value=${hs.cm} aria-label=Minutes><b>:</b><input id=cs type=number inputmode=numeric min=0 max=59 value=${String(hs.cs).padStart(2, "0")} aria-label=Seconds><small>min : sec</small></div>${hs.vr === "4p" && !force ? "" : incRow()}`, vrs = () => `<div class=lb2>Variant</div>${optRow("vr", VRS)}`, seats4 = () => {
   const a = hs[hs.step === "bot" ? "s4b" : "s4h"];
   return `<div class=lb2>Seats</div><div class="opts w">${F4COL.map((c) => `<button class=opt data-seat=${c}><span style="color:${F4HEX[c]}">${F4CAP[c]}</span><small>${a[c] ? "Bot" : "Human"}</small></button>`).join("")}</div>`;
 }, identityRow = () => identityHtml(), pname = () => {
@@ -1644,13 +1966,14 @@ function renderHome(step) {
   hs.step = step;
   if (step === "main") x = `<img class=hl src="${R}images/logo-white.png" alt="Infinite Chess"><p class=tag>Chess on an endless board.</p>
   <div class=tiles>${tile("bot", ["b", "n"], ["w", "k"], "Play the engine", "Stockfish 19 + built-in engine")}${tile("hum", ["w", "p"], ["b", "p"], "Play 2 Players", "Same device")}${tile("lan", ["w", "r"], ["b", "r"], "Play online", "2–4 players, any device")}</div>
-  <div class=sub>${hasGame() ? "<button class=pill data-h=resume>Resume current game</button>" : ""}<button class=pill data-h=set>Settings</button></div>`;
+  <div class="tiles one">${tile("edit", ["w", "q"], ["b", "k"], "Set up position", "Build any position, then play the engine, a friend or invite someone online")}</div>
+  <div class=sub>${hasGame() ? "<button class=pill data-h=resume>Resume current game</button>" : hasSave() ? "<button class=pill data-h=loadsave>Resume saved game</button>" : ""}<button class=pill data-h=set>Settings</button></div>`;
   else if (step === "bot") x = `${back("main")}<h2>Play the engine</h2>${hs.vr === "4p" ? vrs() + seats4() : `<div class=lb2>You play as</div>${colors()}<div class=lb2>Difficulty</div>${optRow("lv", LVN.map(([l, e], i) => [i, l, e]))}${vrs()}`}${times()}<button class=go data-h=startbot>Start game</button>`;
   else if (step === "hum") x = `${back("main")}<h2>Play a friend</h2>${vrs()}${hs.vr === "4p" ? seats4() : ""}${times()}<button class=go data-h=starthum>Start game</button>`;
   else if (step === "lan") x = `${back("main")}<h2>Play online</h2><p class=tag>Create a room and share the 4-digit code with a friend — or enter their code to join.</p>
   <div class=tiles>${tile("lanc", ["w", "k"], ["b", "k"], "Create room", "Public or private")}${tile("lanj", ["w", "n"], ["b", "n"], "Join room", "Enter a code")}${tile("rooms", ["w", "p"], ["b", "p"], "Room list", "Browse public rooms")}</div>`;
   else if (step === "lanc") x = `${back("lan")}<h2>Create room</h2>${identityRow()}${hs.vr === "4p" ? `${vrs()}<p class=tag>Add bots or kick players in the room, then press Start.</p>` : `<div class=lb2>You play as</div>${colors()}${vrs()}`}<div class=lb2>Room visibility</div>${optRow("vis", [["public", "Public", "Shown in room list"], ["private", "Private", "Join by code only"]])}${times()}<button class=go data-h=create>Create room</button><p class=err id=lerr></p>`;
-  else if (step === "lanw") x = `<h2>Your room code</h2><div class=code>${hs.code}</div><p class=tag>Your friend opens <b>${location.origin}</b>, picks Play online → Join room and enters this code.</p><p class=tag><i class=sp></i>Waiting for opponent…</p><button class=pill data-h=cancel>Cancel room</button>`;
+  else if (step === "lanw") x = `<h2>Your room code</h2><div class=code>${hs.code}</div><p class=tag>${lan.pos ? "Custom position — " : ""}send your friend the invite link, or have them open <b>${location.host}</b>, pick Play online → Join room and enter this code.</p><div class=sub><button class=pill data-h=copycode>Copy code</button><button class=pill data-h=copylink>Copy invite link</button>${navigator.share ? "<button class=pill data-h=share>Share…</button>" : ""}</div><p class=tag><i class=sp></i>Waiting for opponent…</p><button class=pill data-h=cancel>Cancel room</button>`;
   else if (step === "lanwj") x = `<h2>Joined the room</h2><p class=tag><i class=sp></i>Waiting for the host to start the game…</p><button class=pill data-h=cancel>Leave room</button>`;
   else if (step === "room4") {
     const S = R4.seats, full = F4COL.every((c) => S[c]);
@@ -1669,8 +1992,9 @@ function renderHome(step) {
   <div class=sub><button class=pill data-r4=copy>Copy code</button><button class=pill data-r4=chat>Chat${!chatOK ? " 🔒" : chatUnread ? ` <span class=cbd>${chatUnread}</span>` : ""}</button><button class=pill data-h=cancel>Leave room</button></div>`;
   } else if (step === "rooms") {
     const tcl = (t) => t ? t >= 60 ? Math.round(t / 60) + " min" : t + "s" : "No limit";
-    x = `${back("lan")}<h2>Public rooms</h2>${identityRow()}<div class=rl>${hs.rooms === null ? "<p class=tag><i class=sp></i>Loading…</p>" : hs.rooms.length ? hs.rooms.map((r) => `<button class=room data-jr=${r.room}><span class=rk>${r.kind === 4 ? "4P" : "2P"}</span><span class=rn>${esc(r.host)}</span><small>${r.n}/${r.kind === 4 ? 4 : 2} · ${tcl(r.tc)}</small><b>${r.room}</b></button>`).join("") : "<p class=tag>No public rooms right now. Create one!</p>"}</div><button class=pill data-h=refresh>↻ Refresh</button><p class=err id=lerr></p>`;
-  } else if (step === "lanj") x = `${back("lan")}<h2>Join room</h2>${identityRow()}<input class=ci id=code inputmode=numeric maxlength=4 placeholder="0000" autocomplete=off><button class=go data-h=join>Join room</button><p class=err id=lerr></p>`;
+    x = `${back("lan")}<h2>Public rooms</h2>${identityRow()}<div class=rl>${hs.rooms === null ? "<p class=tag><i class=sp></i>Loading…</p>" : hs.rooms.length ? hs.rooms.map((r) => `<button class=room data-jr=${r.room}><span class=rk>${r.kind === 4 ? "4P" : "2P"}</span><span class=rn>${esc(r.host)}</span><small>${r.n}/${r.kind === 4 ? 4 : 2} · ${tcl(r.tc)}${r.cust ? " · Custom" : ""}</small><b>${r.room}</b></button>`).join("") : "<p class=tag>No public rooms right now. Create one!</p>"}</div><button class=pill data-h=refresh>↻ Refresh</button><p class=err id=lerr></p>`;
+  } else if (step === "edplay") x = `<button class=pill data-s=edback>‹ Back to editor</button><h2>Play this position</h2><p class=tag>${edSummary()}</p><div class=lb2>You play as</div>${colors()}<div class=lb2>Difficulty (engine)</div>${optRow("lv", LVN.map(([l, e], i) => [i, l, e]))}${times(true)}<button class=go data-h=edbot>Play the engine</button><button class=go data-h=edhum>Play 2 players on this device</button><div class=lb2>Or invite a friend online</div>${identityRow()}<div class=lb2>Room visibility</div>${optRow("vis", [["public", "Public", "Shown in room list"], ["private", "Private", "Join by code only"]])}<button class=go data-h=edlan>Create room &amp; invite</button><p class=err id=lerr></p>`;
+  else if (step === "lanj") x = `${back("lan")}<h2>Join room</h2>${identityRow()}<input class=ci id=code inputmode=numeric maxlength=4 placeholder="0000" autocomplete=off value="${hs.jcode || ""}"><button class=go data-h=join>Join room</button><p class=err id=lerr></p>`;
   h.className = "";
   h.innerHTML = x;
   void h.offsetWidth;
@@ -1708,6 +2032,7 @@ function startF4(o) {
   closeHome(false);
   if (!o.online) lanClose();
   f4Init(o);
+  updActs();
   play("game-start");
 }
 function startOffline4() {
@@ -1718,12 +2043,14 @@ function startOffline4() {
   startF4({ seats, me: null, online: false, tc });
 }
 function startGame(o) {
+  if (EDm) edHide();
   f4Exit();
   closeDlg();
   closeHome(false);
   if (o.mode !== "lan") lanClose();
   newGame(o);
   chatVis();
+  updActs();
   play("game-start");
 }
 function lanFail() {
@@ -1739,6 +2066,8 @@ $("#home").onclick = (e) => {
   if (d.g) return authAction(d.g, b);
   if (d.s) {
     if (d.s === "rooms") return loadRooms();
+    if (d.s === "edit") return edOpen();
+    if (d.s === "edback") return closeHome(false);
     if (hs.step === "lanw" || hs.step === "lanwj") lanClose();
     renderHome(d.s);
   } else if (d.k) {
@@ -1778,13 +2107,29 @@ $("#home").onclick = (e) => {
   } else if (d.h === "startbot") {
     if (hs.vr === "4p") return startOffline4();
     const tc = tcSec();
-    if (tc !== null) startGame({ mode: "bot", color: hs.color, lv: hs.lv, tc, vr: hs.vr });
+    if (tc !== null) startGame({ mode: "bot", color: hs.color, lv: hs.lv, tc, inc: +hs.inc || 0, vr: hs.vr });
   } else if (d.h === "starthum") {
     if (hs.vr === "4p") return startOffline4();
     const tc = tcSec();
-    if (tc !== null) startGame({ mode: "2p", color: "w", tc, vr: hs.vr });
+    if (tc !== null) startGame({ mode: "2p", color: "w", tc, inc: +hs.inc || 0, vr: hs.vr });
+  } else if (d.h === "edbot" || d.h === "edhum" || d.h === "edlan") edLaunch(d.h.slice(2));
+  else if (d.h === "copycode" || d.h === "copylink" || d.h === "share") {
+    const link = location.origin + "/?join=" + hs.code;
+    if (d.h === "share") {
+      try {
+        navigator.share({ title: "Infinite Chess", text: "Join my chess game on Infinite Chess!", url: link }).catch(() => {});
+      } catch (e2) {}
+    } else {
+      const txt = d.h === "copycode" ? hs.code : link;
+      try {
+        navigator.clipboard.writeText(txt).then(() => toast(d.h === "copycode" ? "Room code copied" : "Invite link copied"), () => toast(txt));
+      } catch (e2) {
+        toast(txt);
+      }
+    }
   } else if (d.h === "set") settings();
   else if (d.h === "resume") closeHome(true);
+  else if (d.h === "loadsave") resumeSaved();
   else if (d.h === "create") {
     const tc = tcSec();
     if (tc === null) return;
@@ -1794,11 +2139,12 @@ $("#home").onclick = (e) => {
       lanClose();
       return wsConnect((w) => w ? w.send(JSON.stringify({ t: "create4", ...id, tc, vis: hs.vis })) : lanFail());
     }
-    lan = { color: hs.color === "r" ? Math.random() < 0.5 ? "w" : "b" : hs.color, tc, vr: hs.vr, lay: hs.vr === "960" ? Math.random() * 960 | 0 : 0 };
+    lan = { color: hs.color === "r" ? Math.random() < 0.5 ? "w" : "b" : hs.color, tc, inc: +hs.inc || 0, pos: null, host: true, vr: hs.vr, lay: hs.vr === "960" ? Math.random() * 960 | 0 : 0 };
     lanClose();
     wsConnect((w) => w ? w.send(JSON.stringify({ t: "create", vis: hs.vis, ...id, tc })) : lanFail());
   } else if (d.h === "join") {
     const c = ($("#code").value || "").trim();
+    hs.jcode = c;
     if (c.length < 4) return $("#lerr").textContent = "Enter the full 4-digit code.";
     const id = who();
     if (!id) return;
@@ -1806,7 +2152,10 @@ $("#home").onclick = (e) => {
     wsConnect((w) => w ? w.send(JSON.stringify({ t: "join", room: c, ...id })) : lanFail());
   } else if (d.h === "cancel") {
     lanClose();
-    renderHome("lan");
+    if (hs.fromEd) {
+      hs.fromEd = false;
+      renderHome("edplay");
+    } else renderHome("lan");
   }
 };
 /* the guest name typed in the box (remembered for next time); Google users use their username */
@@ -1837,7 +2186,7 @@ $("#home").addEventListener("keydown", (e) => {
 function settings() {
   const tg = (k, l) => `<div class=row><span>${l}</span><label class=tg><input type=checkbox data-c=${k} ${CFG[k] ? "checked" : ""}><i></i></label></div>`;
   dlg(`<h2>Settings</h2><div class=lb>Board colors</div><div class=sw>${TH.map((t, i) => `<button data-th=${i} class="${i == CFG.th ? "on" : ""}" style="--a:${t[0]};--b:${t[1]}"><i></i>${t[2]}</button>`).join("")}</div>
- ${tg("snd", "Sound")}<div class=row><span>Volume</span><input type=range min=0 max=100 value=${Math.round(CFG.vol * 100)} data-c=vol></div>${tg("anim", "Motion effects")}${tg("coords", "Show coordinates")}
+ ${tg("snd", "Sound")}<div class=row><span>Volume</span><input type=range min=0 max=100 value=${Math.round(CFG.vol * 100)} data-c=vol></div>${tg("anim", "Motion effects")}${tg("coords", "Show coordinates")}${tg("pre", "Premoves")}<div class=lb>Pieces</div><div class="sg psg">${PSETS.map((x, i) => `<button data-ps=${i} class="${(CFG.ps || 0) === i ? "on" : ""}">${x[0]}</button>`).join("")}</div>
  <div class=sg><button class=pb data-a=x>Done</button></div>`);
 }
 $("#box").onclick = (e) => {
@@ -1854,12 +2203,44 @@ $("#box").onclick = (e) => {
     save();
     b.parentNode.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
     req();
+  } else if (d.ps !== void 0) {
+    CFG.ps = +d.ps;
+    save();
+    loadPieces();
+    b.parentNode.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    req();
   } else if (d.a === "rematch") {
     closeDlg();
     WS && WS.send('{"t":"rematch"}');
   } else if (d.a === "new") {
     closeDlg();
     openHome("main");
+  } else if (d.a === "again") {
+    if (lastOpts) startGame({ ...lastOpts });
+  } else if (d.a === "rm2") {
+    closeDlg();
+    rematchReq();
+  } else if (d.a === "tbacc") {
+    closeDlg();
+    if (mode === "lan" && WS && !over) {
+      WS.send('{"t":"tbyes"}');
+      tbApply(opp(me));
+    }
+  } else if (d.a === "tbdec") {
+    closeDlg();
+    WS && WS.send('{"t":"tbno"}');
+  } else if (d.a === "drawyes") {
+    closeDlg();
+    agreeDraw();
+  } else if (d.a === "drawacc") {
+    closeDlg();
+    if (mode === "lan" && WS && !over) {
+      WS.send('{"t":"drawyes"}');
+      agreeDraw();
+    }
+  } else if (d.a === "drawdec") {
+    closeDlg();
+    WS && WS.send('{"t":"drawno"}');
   } else if (d.a === "x") closeDlg();
   else if (d.a === "res") {
     closeDlg();
@@ -1936,15 +2317,29 @@ const select = (p) => {
 let mc = null;
 function selMoves(cap) {
   cap = Math.ceil(cap / 16) * 16;
-  if (!mc || mc.p !== sel || mc.n !== H.length || mc.g !== gid || mc.cap < cap) mc = { p: sel, n: H.length, g: gid, cap, L: gen(P, sel.c, cap, false, sel) };
+  const pk = pres.length;
+  if (!mc || mc.p !== sel || mc.n !== H.length || mc.g !== gid || mc.cap < cap || mc.k !== pk) mc = { p: sel, n: H.length, g: gid, cap, k: pk, L: pk ? hypRun(() => gen(P, sel.c, cap, false, sel)) : gen(P, sel.c, cap, false, sel) };
   return mc.L;
 }
+cv.oncontextmenu = (e) => e.preventDefault();
 cv.onpointerdown = (e) => {
+  if (EDm && !homeOn) return edDown(e);
   if (F4mode && !homeOn) {
     f4Down(e);
     return;
   }
   drawer(false);
+  if (e.button === 2) {                                         // right button: highlight squares / draw arrows, cancel premove
+    if (down || drag || pinch) return;
+    const [wx, wy] = s2w(e.clientX, e.clientY), x = Math.floor(wx), y = Math.floor(wy);
+    cv.setPointerCapture(e.pointerId);
+    rc = { x, y, tx: x, ty: y };
+    return;
+  }
+  if (marks.length) {
+    marks = [];
+    req();
+  }
   cv.setPointerCapture(e.pointerId);
   ptr.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (ptr.size === 2) {
@@ -1957,12 +2352,12 @@ cv.onpointerdown = (e) => {
     fly(k.p.x + 0.5, k.p.y + 0.5);
     return;
   }
-  const [wx, wy] = s2w(e.clientX, e.clientY), x = Math.floor(wx), y = Math.floor(wy), p = P.get(x, y);
+  const [wx, wy] = s2w(e.clientX, e.clientY), x = Math.floor(wx), y = Math.floor(wy), p = pieceAt(x, y);
   moved = 0;
   down = { x: e.clientX, y: e.clientY };
   wasSel = false;
   if (!NA()) rips.push({ x, y, t0: performance.now() });
-  if (p && canPlay(p)) {
+  if (p && (canPlay(p) || canPre(p))) {
     wasSel = sel === p;
     if (!wasSel) select(p);
     drag = { p, px: e.clientX, py: e.clientY };
@@ -1971,8 +2366,16 @@ cv.onpointerdown = (e) => {
   req();
 };
 cv.onpointermove = (e) => {
+  if (EDm && !homeOn) return edMv(e);
   if (F4mode && !homeOn) {
     f4Mv(e);
+    return;
+  }
+  if (rc) {
+    const [wx, wy] = s2w(e.clientX, e.clientY);
+    rc.tx = Math.floor(wx);
+    rc.ty = Math.floor(wy);
+    req();
     return;
   }
   if (ptr.has(e.pointerId)) ptr.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1995,8 +2398,21 @@ cv.onpointermove = (e) => {
   req();
 };
 cv.onpointerup = cv.onpointercancel = (e) => {
+  if (EDm && !homeOn) return edUp(e);
   if (F4mode && !homeOn) {
     f4Up(e);
+    return;
+  }
+  if (rc) {
+    const r = rc;
+    rc = null;
+    if (e.type === "pointerup") {
+      const same = r.tx === r.x && r.ty === r.y, had = marks.findIndex((m) => same ? m.k === "s" && m.x === r.x && m.y === r.y : m.k === "a" && m.fx === r.x && m.fy === r.y && m.tx === r.tx && m.ty === r.ty);
+      if (had >= 0) marks.splice(had, 1);
+      else marks.push(same ? { k: "s", x: r.x, y: r.y } : { k: "a", fx: r.x, fy: r.y, tx: r.tx, ty: r.ty });
+      if (same) pres = [];
+    }
+    req();
     return;
   }
   ptr.delete(e.pointerId);
@@ -2037,11 +2453,34 @@ addEventListener("keydown", (e) => {
     if ($("#dlg").classList.contains("open")) closeDlg();
     else if ($("#dr").classList.contains("open")) drawer(false);
     else if (homeOn && hasGame()) closeHome(true);
-    else sel = null;
+    else {
+      sel = null;
+      pres = [];
+      marks = [];
+    }
     req();
   }
 });
+addEventListener("keydown", (e) => {                            // ← → Home End step through the game, F flips the board
+  if (homeOn || F4mode || EDm || !P || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (/INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "") || $("#dlg").classList.contains("open")) return;
+  const cur = rv === null ? H.length : rv, k = e.key;
+  if (k === "ArrowLeft") rvGo(cur - 1);
+  else if (k === "ArrowRight") rvGo(cur + 1);
+  else if (k === "ArrowUp" || k === "Home") rvGo(0);
+  else if (k === "ArrowDown" || k === "End") rvGo(H.length);
+  else if (k === "f" || k === "F") {
+    flip = !flip;
+    req();
+  } else return;
+  e.preventDefault();
+});
+$("#mvl").onclick = (e) => {
+  const sp = e.target.closest("span[data-i]");
+  if (sp) rvGo(+sp.dataset.i + 1);
+};
 function draw(now) {
+  if (EDm) return edDraw(now);
   if (F4mode) return f4Draw();
   if (!P) return false;
   if (homeOn && saveV) {
@@ -2072,10 +2511,15 @@ function draw(now) {
     hl(last.fx, last.fy, "rgba(255,214,64,.42)");
     hl(last.tx, last.ty, "rgba(255,214,64,.5)");
   }
+  for (const q of pres) {
+    hl(q.fx, q.fy, "rgba(235,60,60,.5)");
+    hl(q.tx, q.ty, "rgba(235,60,60,.7)");
+  }
+  for (const m of marks) if (m.k === "s") hl(m.x, m.y, "rgba(235,97,80,.6)");
   if (sel) {
     const e = Math.min(1, (now - selT) / 160);
     if (e < 1) busy = true;
-    hl(sel.x, sel.y, `rgba(255,214,64,${0.62 * ez(e)})`);
+    hl(ox(sel), oy(sel), `rgba(255,214,64,${0.62 * ez(e)})`);
   }
   for (const b of bad) {
     const t = (now - b.t0) / 520;
@@ -2135,21 +2579,21 @@ function draw(now) {
     g.setLineDash([]);
   }
   if (sel && !over) {
-    const cap = Math.ceil(Math.max(W, H_) / s * 1.5) + Math.max(Math.abs(sel.x - Vw.cx), Math.abs(sel.y - Vw.cy)) + 4;
+    const cap = Math.ceil(Math.max(W, H_) / s * 1.5) + Math.max(Math.abs(ox(sel) - Vw.cx), Math.abs(oy(sel) - Vw.cy)) + 4;
     for (const m of selMoves(cap)) {
       const [rx, ry] = rect(m.tx, m.ty), cx = rx + s / 2, cy = ry + s / 2;
       if (cx < -s || cy < -s || cx > W + s || cy > H_ + s) continue;
-      const dl = Math.min(140, Math.max(Math.abs(m.tx - sel.x), Math.abs(m.ty - sel.y)) * 14), t = Math.max(0, Math.min(1, (now - selT - dl) / 180));
+      const dl = Math.min(140, Math.max(Math.abs(m.tx - m.fx), Math.abs(m.ty - m.fy)) * 14), t = Math.max(0, Math.min(1, (now - selT - dl) / 180));
       if (t < 1) busy = true;
-      const k = NA() ? 1 : eb(t);
+      const k = NA() ? 1 : eb(t), pq = sel.c !== P.turn;
       g.beginPath();
       if (m.cap) {
-        g.strokeStyle = "rgba(0,0,0,.28)";
+        g.strokeStyle = pq ? "rgba(200,30,30,.6)" : "rgba(0,0,0,.28)";
         g.lineWidth = s * 0.09;
         g.arc(cx, cy, s * 0.46 * k, 0, 7);
         g.stroke();
       } else {
-        g.fillStyle = "rgba(0,0,0,.22)";
+        g.fillStyle = pq ? "rgba(200,30,30,.55)" : "rgba(0,0,0,.22)";
         g.arc(cx, cy, s * 0.17 * k, 0, 7);
         g.fill();
       }
@@ -2201,6 +2645,7 @@ function draw(now) {
     const e = ez((now - p.an.t0) / p.an.d);
     dp(p.c, p.t, p.an.fx + (p.x - p.an.fx) * e, p.an.fy + (p.y - p.an.fy) * e, 1.06, 1);
   }
+  for (const q of pres) dp(q.c, q.t, q.tx, q.ty, 1, 0.55);        // queued premoves show the piece where it will land
   for (const b of booms) {
     const t = (now - b.t0) / 650;
     if (t < 0) {
@@ -2233,6 +2678,29 @@ function draw(now) {
     }
   }
   rips = rips.filter((r) => now - r.t0 < 480);
+  const arrow = (fx, fy, tx, ty, col) => {
+    const [ax, ay] = w2s(fx + 0.5, fy + 0.5), [bx, by] = w2s(tx + 0.5, ty + 0.5), a = Math.atan2(by - ay, bx - ax), hw = s * 0.17, hl2 = s * 0.34, len = Math.hypot(bx - ax, by - ay);
+    if (len < 4) return;
+    const ex = bx - Math.cos(a) * hl2 * 0.8, ey = by - Math.sin(a) * hl2 * 0.8;
+    g.save();
+    g.strokeStyle = g.fillStyle = col;
+    g.lineWidth = hw * 0.8;
+    g.lineCap = "round";
+    g.beginPath();
+    g.moveTo(ax, ay);
+    g.lineTo(ex, ey);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(bx, by);
+    g.lineTo(bx - Math.cos(a) * hl2 + Math.cos(a + Math.PI / 2) * hw, by - Math.sin(a) * hl2 + Math.sin(a + Math.PI / 2) * hw);
+    g.lineTo(bx - Math.cos(a) * hl2 - Math.cos(a + Math.PI / 2) * hw, by - Math.sin(a) * hl2 - Math.sin(a + Math.PI / 2) * hw);
+    g.closePath();
+    g.fill();
+    g.restore();
+  };
+  if (hint && hint.n === H.length) arrow(hint.fx, hint.fy, hint.tx, hint.ty, "rgba(60,200,120,.8)");
+  for (const m of marks) if (m.k === "a") arrow(m.fx, m.fy, m.tx, m.ty, "rgba(255,170,0,.82)");
+  if (rc && (rc.tx !== rc.x || rc.ty !== rc.y)) arrow(rc.x, rc.y, rc.tx, rc.ty, "rgba(255,170,0,.55)");
   if (drag && moved > 8) {
     const z = s * 1.18;
     if (IM[drag.p.c + drag.p.t].naturalWidth) g.drawImage(IM[drag.p.c + drag.p.t], drag.px - z / 2, drag.py - z / 2 - s * 0.1, z, z);
@@ -2266,5 +2734,12 @@ function draw(now) {
 chatVis();
 sfInit();
 newGame({ mode: "2p", color: "w", lv: 1 });
-openHome(authReturn() || "main");   // coming back from Google? reopen the screen you were on
+{
+  const jq = new URLSearchParams(location.search).get("join");   // invite link: /?join=1234
+  if (/^\d{4}$/.test(jq || "")) {
+    hs.jcode = jq;
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
+  openHome(authReturn() || (hs.jcode ? "lanj" : "main"));   // coming back from Google? reopen the screen you were on
+}
 authBoot();

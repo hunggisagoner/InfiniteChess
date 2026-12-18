@@ -26,6 +26,18 @@ Standard, King of the Hill, Three-check, Triple Queens, Chess960, Atomic, Antich
 - **Clear scoreboard**: player names and clocks sit in the top-left corner in their piece colors, with captured-piece points next to each name.
 - **Polished feel**: piece selection animations, drag and drop, sliding moves, capture effects, a red flash and sound on illegal moves, and a warning when your king is under attack.
 
+## Set up position, premoves and more
+
+- **Set up position** (main menu): build any position on the endless board. Drag pieces from the palette (or tap a piece, then tap squares), drag placed pieces to move them, drop them on a panel or right-click to delete. Choose side to move, castling rights and variant (Standard, King of the Hill, Three-check, Atomic, Antichess), and paste or copy a **FEN** (or an `IC1 ...` code for pieces outside the 8x8 area). *Copy link* gives a `/?pos=...` link that opens the editor with that position.
+- **Play a custom position** against the engine, on one device, or **invite a friend**: the room starts from your exact position. Share the 4-digit code, the invite link (`/?join=1234`) or use the Share button.
+- **Edit position** (game menu) turns the current game position into an editable setup.
+- **Premoves**: while it is the opponent's turn (engine or online) queue **several moves in a row** (red squares, piece ghosts show where they land). Each one plays after the opponent's next move if still legal; the queue is dropped if one becomes illegal. Right-click or Esc cancels. Toggle in Settings.
+- **Arrows and highlights**: right-click a square to highlight it, right-drag to draw an arrow.
+- **Move review**: tap any move in the list, use the menu arrows, or ← → Home End.
+- **Hint** (green arrow, engine/2-player games), **takeback requests** online, **Copy FEN / Copy moves**, and a material balance in the status bar.
+- **Autosave**: engine and same-device games are saved; use "Resume saved game" on the main menu after reloading. **Piece sets** (Settings): Classic, Yellow & Blue, Red & Green.
+- **Draw offers**, **online rematch** (colors swap), **Play again**, **time increment**, **threefold repetition**.
+
 ## Accounts, usernames and chat
 
 - **Sign in with Google** to create a username. Usernames are unique (not case-sensitive), 3-14 characters, and permanent for that Google account.

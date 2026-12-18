@@ -1,7 +1,7 @@
 import R4 from './room4.js';
 import Auth from './auth.js';
 
-const RELAY = new Set(['start', 'move', 'resign']);   // messages forwarded straight to the opponent
+const RELAY = new Set(['start', 'move', 'resign', 'draw', 'drawyes', 'drawno', 'rm', 'tb', 'tbyes', 'tbno']);   // messages forwarded straight to the opponent
 
 export class Hub {
   constructor(state, env) {
@@ -68,7 +68,7 @@ export class Hub {
     if (m.t === 'create') {
       let code;
       do { code = String(Math.floor(1000 + Math.random() * 9000)); } while (this.rooms.has(code));
-      this.rooms.set(code, { h: c, g: null, pub: m.vis !== 'private', hname: c.name, tc: +m.tc || 0 });
+      this.rooms.set(code, { h: c, g: null, pub: m.vis !== 'private', hname: c.name, tc: +m.tc || 0, cust: m.cust ? 1 : 0 });
       c.room = code;
       return send(c, { t: 'created', room: code, v: c.verified ? 1 : 0 });
     }
